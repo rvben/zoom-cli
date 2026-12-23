@@ -7,7 +7,7 @@ release:
 	cargo build --release
 
 test:
-	cargo nextest run --lib --bin zoom
+	cargo nextest run
 
 lint:
 	cargo fmt -- --check
