@@ -180,6 +180,11 @@ variables still take precedence and cannot be removed by the CLI.
 | `zoom recordings resume <meeting_id>` | Resume recording |
 | `zoom recordings transcript <meeting_id> [--out <dir>]` | Download transcript files |
 
+Downloads do not replace a different file. When a name is already in use, for
+example by a second segment of a stopped and restarted recording or by another
+occurrence of a recurring meeting, the recording start time is added to it.
+Downloading the same recording again writes the same names.
+
 ### Users
 
 | Command | Description |

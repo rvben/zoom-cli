@@ -1,3 +1,8 @@
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use crate::api::types::RecordingFile;
 use crate::api::{ApiError, ZoomClient};
 use crate::output::{self, OutputConfig};
 
@@ -15,6 +20,110 @@ fn sanitize_path_component(s: &str) -> String {
             }
         })
         .collect()
+}
+
+/// Recording files in the order they were recorded, so that which of two
+/// same-named files gets the plain name does not depend on the listing order.
+fn by_start<'a>(files: impl IntoIterator<Item = &'a RecordingFile>) -> Vec<&'a RecordingFile> {
+    let mut files: Vec<_> = files.into_iter().collect();
+    files.sort_by_key(|f| (&f.recording_start, &f.id));
+    files
+}
+
+fn same_content(a: &Path, b: &Path) -> std::io::Result<bool> {
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
+        return Ok(false);
+    }
+    let mut a = std::io::BufReader::new(std::fs::File::open(a)?);
+    let mut b = std::io::BufReader::new(std::fs::File::open(b)?);
+    let (mut left, mut right) = ([0; 8192], [0; 8192]);
+    loop {
+        let n = a.read(&mut left)?;
+        if n == 0 {
+            return Ok(true);
+        }
+        b.read_exact(&mut right[..n])?;
+        if left[..n] != right[..n] {
+            return Ok(false);
+        }
+    }
+}
+
+/// Choose where a downloaded file goes. `{stem}.{ext}` is preferred. When that
+/// name belongs to another file, of this run (`taken`) or on disk with other
+/// content, the recording start and then the file ID are added to it. A name
+/// that carries either is specific to this file and may be overwritten.
+fn destination(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    file: &RecordingFile,
+    staged: &Path,
+    taken: &HashSet<PathBuf>,
+) -> std::io::Result<PathBuf> {
+    let free = |path: &Path| -> std::io::Result<bool> {
+        Ok(!taken.contains(path) && (!path.try_exists()? || same_content(path, staged)?))
+    };
+
+    let plain = dir.join(format!("{stem}.{ext}"));
+    if free(&plain)? {
+        return Ok(plain);
+    }
+
+    let mut specific = stem.to_string();
+    let start = file
+        .recording_start
+        .as_ref()
+        .map(|s| s.replace(':', "-").replace('T', "_"));
+    for part in [start, file.id.clone()].into_iter().flatten() {
+        specific = format!("{specific}_{}", sanitize_path_component(&part));
+        let path = dir.join(format!("{specific}.{ext}"));
+        if !taken.contains(&path) {
+            return Ok(path);
+        }
+    }
+
+    let mut number = 2;
+    loop {
+        let path = dir.join(format!("{specific}_{number}.{ext}"));
+        if free(&path)? {
+            return Ok(path);
+        }
+        number += 1;
+    }
+}
+
+/// Download one recording file into `dir` without replacing a different one.
+async fn save(
+    client: &mut ZoomClient,
+    out: &OutputConfig,
+    file: &RecordingFile,
+    url: &str,
+    dir: &Path,
+    (stem, ext): (&str, &str),
+    taken: &mut HashSet<PathBuf>,
+) -> Result<PathBuf, ApiError> {
+    let file_type = file.file_type.as_deref().unwrap_or("unknown");
+    out.print_message(&format!("Downloading {file_type} {stem}.{ext}"));
+
+    let staged = dir.join(format!("{stem}.{ext}.part"));
+    let bytes = client.download_recording_file(url, &staged).await?;
+    let placed = destination(dir, stem, ext, file, &staged, taken).and_then(|dest| {
+        std::fs::rename(&staged, &dest)?;
+        Ok(dest)
+    });
+    let dest = placed.map_err(|e| {
+        let _ = std::fs::remove_file(&staged);
+        ApiError::Other(format!("Cannot save {stem}.{ext}: {e}"))
+    })?;
+
+    out.print_message(&format!(
+        "  {:.1} MB written to {}",
+        bytes as f64 / 1_048_576.0,
+        dest.display()
+    ));
+    taken.insert(dest.clone());
+    Ok(dest)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -174,8 +283,8 @@ pub async fn download(
     }
 
     let safe_topic = sanitize_path_component(&recording.topic);
-    let mut downloaded = 0usize;
-    for file in &files {
+    let mut taken = HashSet::new();
+    for file in by_start(&files) {
         let download_url = match &file.download_url {
             Some(u) => u,
             None => continue,
@@ -190,27 +299,28 @@ pub async fn download(
             "TIMELINE" => "json",
             _ => "bin",
         };
-        // Use recording_type (e.g. "shared_screen_with_speaker_view") as the
-        // filename discriminator; multiple files of the same file_type (e.g.
-        // two MP4 tracks) each have a distinct recording_type and won't
-        // overwrite each other.
+        // recording_type (e.g. "shared_screen_with_speaker_view") tells the
+        // files of one segment apart; `save` handles the ones that share it.
         let discriminator =
             sanitize_path_component(file.recording_type.as_deref().unwrap_or(file_type));
-        let filename = format!(
-            "{}_{}_{}.{}",
+        let stem = format!(
+            "{}_{}_{}",
             safe_topic,
             recording.start_time.replace(':', "-").replace('T', "_"),
             discriminator,
-            ext
         );
-        let dest = dir.join(&filename);
-
-        out.print_message(&format!("Downloading {} → {}", file_type, dest.display()));
-
-        let bytes = client.download_recording_file(download_url, &dest).await?;
-        out.print_message(&format!("  {:.1} MB written", bytes as f64 / 1_048_576.0));
-        downloaded += 1;
+        save(
+            client,
+            out,
+            file,
+            download_url,
+            dir,
+            (&stem, ext),
+            &mut taken,
+        )
+        .await?;
     }
+    let downloaded = taken.len();
 
     out.print_result(
         &serde_json::json!({"downloaded": downloaded, "meeting_id": meeting_id, "out_dir": out_dir}),
@@ -245,8 +355,9 @@ pub async fn transcript(
     }
 
     let mut paths: Vec<String> = Vec::new();
+    let mut taken = HashSet::new();
 
-    for file in transcript_files {
+    for file in by_start(transcript_files) {
         let download_url = match &file.download_url {
             Some(u) => u,
             None => continue,
@@ -256,8 +367,8 @@ pub async fn transcript(
         let ext = file
             .file_extension
             .as_deref()
-            .map(|e| e.to_ascii_lowercase())
-            .unwrap_or_else(|| file_type.to_ascii_lowercase());
+            .unwrap_or(file_type)
+            .to_ascii_lowercase();
 
         // Sanitize the meeting_id so API-sourced values cannot introduce path
         // traversal components.
@@ -265,13 +376,17 @@ pub async fn transcript(
         let discriminator =
             sanitize_path_component(file.recording_type.as_deref().unwrap_or(file_type));
 
-        let filename = format!("{safe_id}_{discriminator}.{ext}");
-        let dest = dir.join(&filename);
-
-        out.print_message(&format!("Downloading {} → {}", file_type, dest.display()));
-
-        let bytes = client.download_recording_file(download_url, &dest).await?;
-        out.print_message(&format!("  {:.1} MB written", bytes as f64 / 1_048_576.0));
+        let stem = format!("{safe_id}_{discriminator}");
+        let dest = save(
+            client,
+            out,
+            file,
+            download_url,
+            dir,
+            (&stem, &ext),
+            &mut taken,
+        )
+        .await?;
         paths.push(dest.display().to_string());
     }
 
@@ -547,5 +662,157 @@ mod tests {
             ZoomClient::new_for_test(format!("{}/v2", server.uri()), server.uri(), "tok".into());
         let err = get(&mut client, &test_out(), "nope").await.unwrap_err();
         assert!(matches!(err, ApiError::NotFound(_)));
+    }
+
+    /// Serve a meeting whose files are `(file_type, recording_type, start, content)`.
+    async fn serve(server: &MockServer, files: &[(&str, &str, &str, &str)]) -> ZoomClient {
+        server.reset().await;
+        let listed: Vec<_> = files
+            .iter()
+            .enumerate()
+            .map(|(i, (file_type, recording_type, start, _))| {
+                serde_json::json!({
+                    "id": format!("rf-{i}"),
+                    "file_type": file_type,
+                    "file_extension": if *file_type == "MP4" { "MP4" } else { "VTT" },
+                    "recording_type": recording_type,
+                    "recording_start": start,
+                    "download_url": format!("{}/download/{i}", server.uri()),
+                })
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/v2/meetings/555/recordings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": 555,
+                "topic": "Sync",
+                "start_time": "2026-04-01T10:00:00Z",
+                "recording_files": listed
+            })))
+            .mount(server)
+            .await;
+        for (i, (.., content)) in files.iter().enumerate() {
+            Mock::given(method("GET"))
+                .and(path(format!("/download/{i}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string(*content))
+                .mount(server)
+                .await;
+        }
+        ZoomClient::new_for_test(format!("{}/v2", server.uri()), server.uri(), "tok".into())
+    }
+
+    /// Every file in `dir` with its content, by name.
+    fn saved(dir: &std::path::Path) -> Vec<(String, String)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                (
+                    entry.file_name().into_string().unwrap(),
+                    std::fs::read_to_string(entry.path()).unwrap(),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn files(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+        expected
+            .iter()
+            .map(|(name, content)| (name.to_string(), content.to_string()))
+            .collect()
+    }
+
+    // A recording that was stopped and started again has one file of each type
+    // per segment.
+    const EARLY: &str = "2026-04-01T10:00:05Z";
+    const LATE: &str = "2026-04-01T10:30:00Z";
+
+    #[tokio::test]
+    async fn download_keeps_every_segment_of_a_restarted_recording() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        let view = "active_speaker";
+        // Listed late segment first: names follow the start time, not the order.
+        let listed = [("MP4", view, LATE, "second"), ("MP4", view, EARLY, "first")];
+
+        for _ in 0..2 {
+            let mut client = serve(&server, &listed).await;
+            download(&mut client, &test_out(), "555", dir)
+                .await
+                .unwrap();
+
+            assert_eq!(
+                saved(tmp.path()),
+                files(&[
+                    ("sync_2026-04-01_10-00-00Z_active_speaker.mp4", "first"),
+                    (
+                        "sync_2026-04-01_10-00-00Z_active_speaker_2026-04-01_10-30-00z.mp4",
+                        "second"
+                    ),
+                ])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn download_keeps_files_that_start_at_the_same_time() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let listed = [
+            ("MP4", "gallery_view", EARLY, "one"),
+            ("MP4", "gallery_view", EARLY, "two"),
+            ("MP4", "gallery_view", EARLY, "three"),
+        ];
+        let mut client = serve(&server, &listed).await;
+
+        download(
+            &mut client,
+            &test_out(),
+            "555",
+            tmp.path().to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        let contents: std::collections::BTreeSet<_> =
+            saved(tmp.path()).into_iter().map(|(_, c)| c).collect();
+        assert_eq!(contents.len(), 3, "{:?}", saved(tmp.path()));
+    }
+
+    #[tokio::test]
+    async fn transcript_keeps_every_segment_and_every_occurrence() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        let kind = "audio_transcript";
+        let first_week = [
+            ("TRANSCRIPT", kind, EARLY, "week 1, part 1"),
+            ("TRANSCRIPT", kind, LATE, "week 1, part 2"),
+        ];
+        // A recurring meeting keeps its ID, so the next one asks for the same names.
+        let next = "2026-04-08T10:00:05Z";
+        let second_week = [("TRANSCRIPT", kind, next, "week 2")];
+
+        for listed in [&first_week[..], &second_week, &second_week, &first_week] {
+            let mut client = serve(&server, listed).await;
+            transcript(&mut client, &test_out(), "555", dir)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(
+            saved(tmp.path()),
+            files(&[
+                ("555_audio_transcript.vtt", "week 1, part 1"),
+                (
+                    "555_audio_transcript_2026-04-01_10-30-00z.vtt",
+                    "week 1, part 2"
+                ),
+                ("555_audio_transcript_2026-04-08_10-00-05z.vtt", "week 2"),
+            ])
+        );
     }
 }
