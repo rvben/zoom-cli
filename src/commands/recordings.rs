@@ -93,6 +93,29 @@ fn destination(
     }
 }
 
+/// The extension to save a recording file under: the one Zoom reports, or the
+/// usual one for its type. Only a plain word is taken from the API, so that it
+/// cannot alter the path.
+fn extension(file: &RecordingFile) -> String {
+    let reported = file
+        .file_extension
+        .as_deref()
+        .filter(|e| !e.is_empty() && e.chars().all(|c| c.is_ascii_alphanumeric()));
+    if let Some(reported) = reported {
+        return reported.to_ascii_lowercase();
+    }
+    match file.file_type.as_deref() {
+        Some("MP4") => "mp4",
+        Some("M4A") => "m4a",
+        Some("CHAT") => "txt",
+        Some("TRANSCRIPT" | "CC") => "vtt",
+        Some("CSV") => "csv",
+        Some("TIMELINE") => "json",
+        _ => "bin",
+    }
+    .to_string()
+}
+
 /// Download one recording file into `dir` without replacing a different one.
 async fn save(
     client: &mut ZoomClient,
@@ -291,14 +314,7 @@ pub async fn download(
         };
 
         let file_type = file.file_type.as_deref().unwrap_or("unknown");
-        let ext = match file_type {
-            "MP4" => "mp4",
-            "M4A" => "m4a",
-            "CHAT" => "txt",
-            "TRANSCRIPT" => "vtt",
-            "TIMELINE" => "json",
-            _ => "bin",
-        };
+        let ext = extension(file);
         // recording_type (e.g. "shared_screen_with_speaker_view") tells the
         // files of one segment apart; `save` handles the ones that share it.
         let discriminator =
@@ -315,7 +331,7 @@ pub async fn download(
             file,
             download_url,
             dir,
-            (&stem, ext),
+            (&stem, &ext),
             &mut taken,
         )
         .await?;
@@ -364,11 +380,7 @@ pub async fn transcript(
         };
 
         let file_type = file.file_type.as_deref().unwrap_or("unknown");
-        let ext = file
-            .file_extension
-            .as_deref()
-            .unwrap_or(file_type)
-            .to_ascii_lowercase();
+        let ext = extension(file);
 
         // Sanitize the meeting_id so API-sourced values cannot introduce path
         // traversal components.
@@ -814,5 +826,107 @@ mod tests {
                 ("555_audio_transcript_2026-04-08_10-00-05z.vtt", "week 2"),
             ])
         );
+    }
+
+    /// Serve a meeting with one file per `(file_type, file_extension)`.
+    async fn serve_extensions(server: &MockServer, kinds: &[(&str, Option<&str>)]) -> ZoomClient {
+        let listed: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, (file_type, extension))| {
+                let mut file = serde_json::json!({
+                    "file_type": file_type,
+                    "recording_type": format!("r{i}"),
+                    "download_url": format!("{}/download/{i}", server.uri()),
+                });
+                if let Some(extension) = extension {
+                    file["file_extension"] = (*extension).into();
+                }
+                file
+            })
+            .collect();
+        Mock::given(method("GET"))
+            .and(path("/v2/meetings/555/recordings"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "id": 555,
+                "topic": "Sync",
+                "start_time": "2026-04-01T10:00:00Z",
+                "recording_files": listed
+            })))
+            .mount(server)
+            .await;
+        for i in 0..kinds.len() {
+            Mock::given(method("GET"))
+                .and(path(format!("/download/{i}")))
+                .respond_with(ResponseTemplate::new(200).set_body_string("content"))
+                .mount(server)
+                .await;
+        }
+        ZoomClient::new_for_test(format!("{}/v2", server.uri()), server.uri(), "tok".into())
+    }
+
+    fn extensions(dir: &std::path::Path) -> Vec<String> {
+        saved(dir)
+            .into_iter()
+            .map(|(name, _)| name.rsplit_once('.').expect("extension").1.to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn download_names_files_with_the_extension_zoom_reports() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut client = serve_extensions(
+            &server,
+            &[
+                ("CC", Some("VTT")),
+                ("CSV", Some("CSV")),
+                ("SUMMARY", Some("JSON")),
+                // Without a reported extension the file type decides.
+                ("CC", None),
+                ("CSV", None),
+                ("MP4", None),
+                // An extension that is not a plain word is not used.
+                ("M4A", Some("../x")),
+                ("TIMELINE", Some("")),
+                ("NEW_KIND", None),
+            ],
+        )
+        .await;
+
+        download(
+            &mut client,
+            &test_out(),
+            "555",
+            tmp.path().to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            extensions(tmp.path()),
+            [
+                "vtt", "csv", "json", "vtt", "csv", "mp4", "m4a", "json", "bin"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn transcript_names_files_the_same_way() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let mut client =
+            serve_extensions(&server, &[("TRANSCRIPT", None), ("CHAT", Some("../x"))]).await;
+
+        transcript(
+            &mut client,
+            &test_out(),
+            "555",
+            tmp.path().to_str().unwrap(),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(extensions(tmp.path()), ["vtt", "txt"]);
     }
 }
