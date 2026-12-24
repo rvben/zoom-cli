@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.2.10](https://github.com/rvben/zoom-cli/compare/v0.2.9...v0.2.10) - 2026-12-24
+
+### Added
+
+- **nix**: add reproducible packages and native CI checks ([fa51632](https://github.com/rvben/zoom-cli/commit/fa5163214db98829473ca8e3b1fce32b49c84f7c))
+
+### Fixed
+
+- save recording files under their reported extension ([e33cb30](https://github.com/rvben/zoom-cli/commit/e33cb306d74ef168c503fc0fc0f329eb35adfee2))
+- keep every downloaded recording file ([1c860db](https://github.com/rvben/zoom-cli/commit/1c860db3e77fa6baed71330660d576108da1a0c6))
+
 ## [0.2.9](https://github.com/rvben/zoom-cli/compare/v0.2.8...v0.2.9) - 2026-09-27
 
 ### Fixed
