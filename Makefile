@@ -1,4 +1,4 @@
-.PHONY: build release test lint fmt check clean install release-patch release-minor release-major
+.PHONY: build release test lint fmt check coverage ci-tools clean install release-patch release-minor release-major
 
 build:
 	cargo build
@@ -17,6 +17,16 @@ fmt:
 	cargo fmt
 
 check: lint test
+
+# Measure test coverage and write cobertura.xml for Codecov.
+coverage:
+	cargo tarpaulin --out xml
+
+# Install the toolchain from rust-toolchain.toml and the pinned test runner on
+# a bare runner.
+ci-tools:
+	rustup toolchain install
+	cargo install cargo-nextest --version 0.9.143 --locked
 
 clean:
 	cargo clean
