@@ -188,6 +188,11 @@ lists.
 | `zoom recordings resume <meeting_id>` | Resume recording |
 | `zoom recordings transcript <meeting_id> [--out <dir>]` | Download transcript files |
 
+`start`, `stop`, `pause` and `resume` control the cloud recording of a meeting
+that is in progress. They need the `meeting:update:in_meeting_controls:admin`
+scope. Success means that Zoom accepted the request, not that the recording has
+already changed.
+
 Downloads do not replace a different file. When a name is already in use, for
 example by a second segment of a stopped and restarted recording or by another
 occurrence of a recurring meeting, the recording start time is added to it.

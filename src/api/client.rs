@@ -513,16 +513,17 @@ impl ZoomClient {
         .await
     }
 
-    /// Control recording state for a live meeting (start/stop/pause/resume).
+    /// Ask Zoom to start, stop, pause or resume the cloud recording of a live
+    /// meeting. Success means that Zoom accepted the request.
     pub async fn control_recording(
         &mut self,
         meeting_id: u64,
         action: &str,
     ) -> Result<(), ApiError> {
         let req = RecordingControlRequest {
-            action: action.to_owned(),
+            method: format!("recording.{action}"),
         };
-        self.patch(&format!("/live_meetings/{meeting_id}/recordings"), &req)
+        self.patch(&format!("/live_meetings/{meeting_id}/events"), &req)
             .await
     }
 

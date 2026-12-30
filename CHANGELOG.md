@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- `recordings start`, `stop`, `pause` and `resume` control the recording of a live meeting instead of always failing; they need the `meeting:update:in_meeting_controls:admin` scope
+
 ## [0.2.11](https://github.com/rvben/zoom-cli/compare/v0.2.10...v0.2.11) - 2026-12-30
 
 ### Added

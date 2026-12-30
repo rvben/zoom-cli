@@ -23,6 +23,7 @@ const OPTIONAL_SCOPES: &[&str] = &[
     "meeting:update:meeting:admin",
     "meeting:delete:meeting:admin",
     "meeting:update:status:admin",
+    "meeting:update:in_meeting_controls:admin",
     "meeting:read:invitation:admin",
     "meeting:read:list_past_participants:admin",
     "meeting:read:list_past_instances:admin",
@@ -509,6 +510,10 @@ mod tests {
             (
                 "DELETE /meetings/{meetingId}/recordings",
                 "cloud_recording:delete:meeting_recording:admin",
+            ),
+            (
+                "PATCH /live_meetings/{meetingId}/events",
+                "meeting:update:in_meeting_controls:admin",
             ),
             (
                 "GET /report/users/{userId}/meetings",

@@ -479,7 +479,7 @@ pub async fn control(
     client.control_recording(meeting_id, action).await?;
     out.print_result(
         &serde_json::json!({"action": action, "meeting_id": meeting_id}),
-        &format!("Recording {action}ed for meeting {meeting_id}."),
+        &format!("Zoom accepted the request to {action} recording meeting {meeting_id}."),
     );
     Ok(())
 }
@@ -488,7 +488,7 @@ pub async fn control(
 mod tests {
     use super::*;
     use crate::api::ZoomClient;
-    use wiremock::matchers::{header, method, path};
+    use wiremock::matchers::{body_json, header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn test_out() -> OutputConfig {
@@ -543,29 +543,37 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn recordings_control_start_sends_patch() {
-        let server = MockServer::start().await;
-        Mock::given(method("PATCH"))
-            .and(path("/v2/live_meetings/999888777/recordings"))
-            .respond_with(ResponseTemplate::new(204))
-            .mount(&server)
-            .await;
+    async fn recordings_control_sends_the_in_meeting_event() {
+        for action in ["start", "stop", "pause", "resume"] {
+            let server = MockServer::start().await;
+            Mock::given(method("PATCH"))
+                .and(path("/v2/live_meetings/999888777/events"))
+                .and(body_json(
+                    serde_json::json!({"method": format!("recording.{action}")}),
+                ))
+                .respond_with(ResponseTemplate::new(202))
+                .mount(&server)
+                .await;
 
-        let mut client =
-            ZoomClient::new_for_test(format!("{}/v2", server.uri()), server.uri(), "tok".into());
-        control(&mut client, &test_out(), 999888777, "start")
-            .await
-            .unwrap();
+            let mut client = ZoomClient::new_for_test(
+                format!("{}/v2", server.uri()),
+                server.uri(),
+                "tok".into(),
+            );
+            control(&mut client, &test_out(), 999888777, action)
+                .await
+                .unwrap();
+        }
     }
 
     #[tokio::test]
-    async fn recordings_control_invalid_meeting_returns_error() {
+    async fn recordings_control_of_a_meeting_that_is_not_live_is_not_found() {
         let server = MockServer::start().await;
         Mock::given(method("PATCH"))
-            .and(path("/v2/live_meetings/111/recordings"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            .and(path("/v2/live_meetings/111/events"))
+            .respond_with(ResponseTemplate::new(404).set_body_json(serde_json::json!({
                 "code": 3001,
-                "message": "Meeting does not exist"
+                "message": "Meeting 111 is not found or has expired."
             })))
             .mount(&server)
             .await;
@@ -575,7 +583,10 @@ mod tests {
         let err = control(&mut client, &test_out(), 111, "start")
             .await
             .unwrap_err();
-        assert!(matches!(err, ApiError::Api { .. }));
+        assert!(
+            matches!(&err, ApiError::NotFound(m) if m.contains("has expired")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

@@ -196,7 +196,8 @@ pub struct RecordingList {
 
 #[derive(Debug, Serialize)]
 pub struct RecordingControlRequest {
-    pub action: String,
+    /// `recording.start`, `recording.stop`, `recording.pause` or `recording.resume`.
+    pub method: String,
 }
 
 // ── Meeting status ────────────────────────────────────────────────────────────

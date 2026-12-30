@@ -251,7 +251,7 @@ fn schema_doc() -> serde_json::Value {
                 "description": "Start cloud recording for a live meeting",
                 "mutating": true,
                 "output_fields": [
-                    {"name": "action", "type": "string", "description": "The action performed (always 'start')"},
+                    {"name": "action", "type": "string", "description": "The action Zoom accepted (always 'start')"},
                     {"name": "meeting_id", "type": "integer", "description": "Numeric meeting ID the action was applied to"}
                 ],
                 "args": [
@@ -263,7 +263,7 @@ fn schema_doc() -> serde_json::Value {
                 "description": "Stop cloud recording for a live meeting",
                 "mutating": true,
                 "output_fields": [
-                    {"name": "action", "type": "string", "description": "The action performed (always 'stop')"},
+                    {"name": "action", "type": "string", "description": "The action Zoom accepted (always 'stop')"},
                     {"name": "meeting_id", "type": "integer", "description": "Numeric meeting ID the action was applied to"}
                 ],
                 "args": [
@@ -275,7 +275,7 @@ fn schema_doc() -> serde_json::Value {
                 "description": "Pause cloud recording for a live meeting",
                 "mutating": true,
                 "output_fields": [
-                    {"name": "action", "type": "string", "description": "The action performed (always 'pause')"},
+                    {"name": "action", "type": "string", "description": "The action Zoom accepted (always 'pause')"},
                     {"name": "meeting_id", "type": "integer", "description": "Numeric meeting ID the action was applied to"}
                 ],
                 "args": [
@@ -287,7 +287,7 @@ fn schema_doc() -> serde_json::Value {
                 "description": "Resume cloud recording for a live meeting",
                 "mutating": true,
                 "output_fields": [
-                    {"name": "action", "type": "string", "description": "The action performed (always 'resume')"},
+                    {"name": "action", "type": "string", "description": "The action Zoom accepted (always 'resume')"},
                     {"name": "meeting_id", "type": "integer", "description": "Numeric meeting ID the action was applied to"}
                 ],
                 "args": [
