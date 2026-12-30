@@ -8,23 +8,34 @@ use crate::api::ApiError;
 use crate::config;
 use crate::output;
 
+// Zoom has up to three variants of a scope. A Server-to-Server app on a regular
+// account needs `:admin`; `:master` is for master accounts that manage others.
 const CORE_SCOPES: &[&str] = &[
-    "meeting:read:list_meetings:master",
-    "meeting:read:meeting:master",
-    "meeting:write:meeting:master",
-    "recording:read:list_user_recordings:master",
-    "user:read:user:master",
-    "user:read:list_users:master",
+    "meeting:read:list_meetings:admin",
+    "meeting:read:meeting:admin",
+    "meeting:write:meeting:admin",
+    "cloud_recording:read:list_user_recordings:admin",
+    "user:read:user:admin",
+    "user:read:list_users:admin",
 ];
 
 const OPTIONAL_SCOPES: &[&str] = &[
-    "meeting:write:meeting:admin",
-    "meeting:read:list_past_meeting_participants:admin",
+    "meeting:update:meeting:admin",
+    "meeting:delete:meeting:admin",
+    "meeting:update:status:admin",
+    "meeting:read:invitation:admin",
+    "meeting:read:list_past_participants:admin",
     "meeting:read:list_past_instances:admin",
     "meeting:read:summary:admin",
+    "cloud_recording:read:list_recording_files:admin",
     "cloud_recording:read:meeting_transcript:admin",
+    "cloud_recording:delete:meeting_recording:admin",
     "report:read:user:admin",
-    "recording:write:recording:master",
+    "report:read:list_meeting_participants:admin",
+    "user:write:user:admin",
+    "user:update:status:admin",
+    "webinar:read:list_webinars:admin",
+    "webinar:read:webinar:admin",
 ];
 
 const OAUTH_URL: &str = "https://marketplace.zoom.us/develop/create";
@@ -436,6 +447,89 @@ mod tests {
 
     fn fake_path(dir: &TempDir) -> std::path::PathBuf {
         dir.path().join("config.toml")
+    }
+
+    /// The scope Zoom's API reference gives for each endpoint the client calls.
+    #[test]
+    fn scopes_cover_the_documented_scope_of_every_endpoint() {
+        let documented = [
+            ("GET /users", "user:read:list_users:admin"),
+            ("GET /users/{userId}", "user:read:user:admin"),
+            ("POST /users", "user:write:user:admin"),
+            ("PUT /users/{userId}/status", "user:update:status:admin"),
+            (
+                "GET /users/{userId}/meetings",
+                "meeting:read:list_meetings:admin",
+            ),
+            (
+                "POST /users/{userId}/meetings",
+                "meeting:write:meeting:admin",
+            ),
+            ("GET /meetings/{meetingId}", "meeting:read:meeting:admin"),
+            (
+                "PATCH /meetings/{meetingId}",
+                "meeting:update:meeting:admin",
+            ),
+            (
+                "DELETE /meetings/{meetingId}",
+                "meeting:delete:meeting:admin",
+            ),
+            (
+                "GET /meetings/{meetingId}/invitation",
+                "meeting:read:invitation:admin",
+            ),
+            (
+                "PUT /meetings/{meetingId}/status",
+                "meeting:update:status:admin",
+            ),
+            (
+                "GET /past_meetings/{meetingId}/participants",
+                "meeting:read:list_past_participants:admin",
+            ),
+            (
+                "GET /past_meetings/{meetingId}/instances",
+                "meeting:read:list_past_instances:admin",
+            ),
+            (
+                "GET /meetings/{meetingId}/meeting_summary",
+                "meeting:read:summary:admin",
+            ),
+            (
+                "GET /meetings/{meetingId}/transcript",
+                "cloud_recording:read:meeting_transcript:admin",
+            ),
+            (
+                "GET /users/{userId}/recordings",
+                "cloud_recording:read:list_user_recordings:admin",
+            ),
+            (
+                "GET /meetings/{meetingId}/recordings",
+                "cloud_recording:read:list_recording_files:admin",
+            ),
+            (
+                "DELETE /meetings/{meetingId}/recordings",
+                "cloud_recording:delete:meeting_recording:admin",
+            ),
+            (
+                "GET /report/users/{userId}/meetings",
+                "report:read:user:admin",
+            ),
+            (
+                "GET /report/meetings/{meetingId}/participants",
+                "report:read:list_meeting_participants:admin",
+            ),
+            (
+                "GET /users/{userId}/webinars",
+                "webinar:read:list_webinars:admin",
+            ),
+            ("GET /webinars/{webinarId}", "webinar:read:webinar:admin"),
+        ];
+        let listed: Vec<&str> = [CORE_SCOPES, OPTIONAL_SCOPES].concat();
+        for (endpoint, scope) in documented {
+            let count = listed.iter().filter(|s| **s == scope).count();
+            assert_eq!(count, 1, "{endpoint} needs {scope}");
+        }
+        assert_eq!(listed.len(), documented.len(), "a scope no endpoint needs");
     }
 
     #[test]

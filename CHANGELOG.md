@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - `recordings transcript` reports a meeting without a transcript as not found (exit code 3) instead of succeeding without output
 - `recordings transcript` reports a transcript that Zoom is still processing as the new retryable error kind `not_ready` (exit code 1)
 
+### Fixed
+
+- `zoom init` lists the scopes a regular Zoom account needs instead of those for master accounts, and names the scopes of more commands
+
 ## [0.2.10](https://github.com/rvben/zoom-cli/compare/v0.2.9...v0.2.10) - 2026-12-24
 
 ### Added
