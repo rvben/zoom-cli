@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.2.13](https://github.com/rvben/zoom-cli/compare/v0.2.12...v0.2.13) - 2026-12-30
+
 ### Fixed
 
 - Argument errors say what is wrong: which argument or subcommand is missing, which values are accepted, and the suggestion for a mistyped name
