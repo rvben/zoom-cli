@@ -20,6 +20,9 @@ const CORE_SCOPES: &[&str] = &[
 const OPTIONAL_SCOPES: &[&str] = &[
     "meeting:write:meeting:admin",
     "meeting:read:list_past_meeting_participants:admin",
+    "meeting:read:list_past_instances:admin",
+    "meeting:read:summary:admin",
+    "cloud_recording:read:meeting_transcript:admin",
     "report:read:user:admin",
     "recording:write:recording:master",
 ];

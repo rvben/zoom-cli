@@ -165,6 +165,14 @@ variables still take precedence and cannot be removed by the CLI.
 | `zoom meetings end <id>` | End a live meeting |
 | `zoom meetings participants <id>` | List past meeting participants |
 | `zoom meetings invite <id>` | Get meeting invitation text |
+| `zoom meetings summary <id>` | Get the AI Companion summary of a past meeting, as Markdown |
+
+`meetings summary` needs a host on a Pro plan or higher with AI Companion meeting
+summaries turned on, and an app with the `meeting:read:summary:admin` scope. A
+meeting ID selects the latest occurrence, which also needs
+`meeting:read:list_past_instances:admin`. For an earlier occurrence of a
+recurring meeting, pass its UUID, which `zoom reports meetings --from <date> --json`
+lists.
 
 ### Recordings
 
@@ -184,6 +192,12 @@ Downloads do not replace a different file. When a name is already in use, for
 example by a second segment of a stopped and restarted recording or by another
 occurrence of a recurring meeting, the recording start time is added to it.
 Downloading the same recording again writes the same names.
+
+When a meeting has no transcript or chat in a cloud recording, `recordings
+transcript` downloads the transcript Zoom keeps with the meeting itself. This
+needs the `cloud_recording:read:meeting_transcript:admin` scope, and
+`meeting:read:list_past_instances:admin` to look up a meeting ID instead of a
+UUID.
 
 ### Users
 

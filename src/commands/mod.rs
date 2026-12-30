@@ -160,6 +160,27 @@ fn schema_doc() -> serde_json::Value {
                 ]
             },
             {
+                "name": "meetings summary",
+                "description": "Get the AI Companion summary of a past meeting, as Markdown",
+                "mutating": false,
+                "output_fields": [
+                    {"name": "meeting_id", "type": "integer"},
+                    {"name": "meeting_uuid", "type": "string", "description": "UUID of the occurrence the summary belongs to"},
+                    {"name": "meeting_topic", "type": "string"},
+                    {"name": "meeting_host_email", "type": "string"},
+                    {"name": "meeting_start_time", "type": "string"},
+                    {"name": "meeting_end_time", "type": "string"},
+                    {"name": "summary_title", "type": "string"},
+                    {"name": "summary_content", "type": "string", "description": "The whole summary, as Markdown"},
+                    {"name": "summary_created_time", "type": "string"},
+                    {"name": "summary_last_modified_time", "type": "string"},
+                    {"name": "summary_doc_url", "type": "string", "description": "The summary in Zoom Docs"}
+                ],
+                "args": [
+                    {"name": "meeting_id", "type": "string", "required": true, "description": "Meeting ID (latest occurrence) or UUID"}
+                ]
+            },
+            {
                 "name": "recordings list",
                 "description": "List cloud recordings for a user",
                 "mutating": false,
@@ -275,7 +296,7 @@ fn schema_doc() -> serde_json::Value {
             },
             {
                 "name": "recordings transcript",
-                "description": "Download transcript files (VTT/chat) for a meeting",
+                "description": "Download transcript files (VTT/chat) for a meeting, recorded or not",
                 "mutating": true,
                 "output_fields": [
                     {"name": "files_downloaded", "type": "integer", "description": "Number of transcript/chat files downloaded"},
@@ -611,7 +632,8 @@ fn schema_doc() -> serde_json::Value {
             {"kind": "http_error", "exit_code": 1, "retryable": true, "description": "Network or TLS error"},
             {"kind": "error", "exit_code": 1, "retryable": false, "description": "Unexpected error"},
             {"kind": "confirmation_required", "exit_code": 2, "retryable": false, "description": "Destructive operation requires explicit confirmation"},
-            {"kind": "conflict", "exit_code": 1, "retryable": false, "description": "Resource already exists or state conflict"}
+            {"kind": "conflict", "exit_code": 1, "retryable": false, "description": "Resource already exists or state conflict"},
+            {"kind": "not_ready", "exit_code": 1, "retryable": true, "description": "Zoom is still preparing the resource"}
         ]
     });
     enrich_v0_3(&mut schema);
@@ -770,6 +792,45 @@ mod tests {
         let errors = doc["errors"].as_array().unwrap();
         let has_conflict = errors.iter().any(|e| e["kind"] == "conflict");
         assert!(has_conflict, "errors must include 'conflict' kind");
+    }
+
+    #[test]
+    fn schema_errors_match_what_the_cli_reports() {
+        use crate::api::ApiError;
+        let doc = schema_doc();
+        for error in [
+            ApiError::Auth("x".into()),
+            ApiError::NotFound("x".into()),
+            ApiError::InvalidInput("x".into()),
+            ApiError::ConfirmationRequired("x".into()),
+            ApiError::Conflict("x".into()),
+            ApiError::NotReady("x".into()),
+            ApiError::RateLimit,
+            ApiError::Api {
+                status: 500,
+                message: "x".into(),
+            },
+            ApiError::Other("x".into()),
+        ] {
+            let kind = error.kind();
+            let described = doc["errors"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["kind"] == kind)
+                .unwrap_or_else(|| panic!("schema does not describe {kind}"));
+            let reported: serde_json::Value =
+                serde_json::from_str(&error.to_structured_json()).unwrap();
+            assert_eq!(
+                described["retryable"], reported["error"]["retryable"],
+                "{kind}"
+            );
+            assert_eq!(
+                described["exit_code"],
+                crate::output::exit_codes::for_error(&error),
+                "{kind}"
+            );
+        }
     }
 
     #[test]

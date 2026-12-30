@@ -18,6 +18,8 @@ pub enum ApiError {
     ConfirmationRequired(String),
     /// Resource already exists or state conflict (HTTP 409).
     Conflict(String),
+    /// The resource exists but Zoom has not finished preparing it.
+    NotReady(String),
     /// HTTP 429 rate limit.
     RateLimit,
     /// Non-2xx response from the Zoom API.
@@ -39,6 +41,7 @@ impl fmt::Display for ApiError {
             ApiError::InvalidInput(msg) => write!(f, "Invalid input: {msg}"),
             ApiError::ConfirmationRequired(msg) => write!(f, "{msg}"),
             ApiError::Conflict(msg) => write!(f, "Conflict: {msg}"),
+            ApiError::NotReady(msg) => write!(f, "{msg}"),
             ApiError::RateLimit => write!(
                 f,
                 "Rate limited by Zoom (429). Please wait and try again.\nNote: meeting creation is capped at 100 requests/day per user."
@@ -67,6 +70,7 @@ impl ApiError {
             ApiError::InvalidInput(_) => "invalid_input",
             ApiError::ConfirmationRequired(_) => "confirmation_required",
             ApiError::Conflict(_) => "conflict",
+            ApiError::NotReady(_) => "not_ready",
             ApiError::RateLimit => "rate_limit",
             ApiError::Api { .. } => "api_error",
             ApiError::Http(_) => "http_error",
@@ -85,7 +89,10 @@ impl ApiError {
             }
             _ => None,
         };
-        let retryable = matches!(self, ApiError::RateLimit | ApiError::Http(_));
+        let retryable = matches!(
+            self,
+            ApiError::RateLimit | ApiError::Http(_) | ApiError::NotReady(_)
+        );
         let message = self.to_string();
         let mut error_obj = serde_json::json!({
             "kind": self.kind(),

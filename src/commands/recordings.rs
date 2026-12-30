@@ -345,23 +345,54 @@ pub async fn download(
     Ok(())
 }
 
+/// The transcript Zoom keeps with a meeting that has none in a cloud recording.
+async fn unrecorded_transcript(
+    client: &mut ZoomClient,
+    meeting_id: &str,
+) -> Result<RecordingFile, ApiError> {
+    let transcript = client.get_meeting_transcript(meeting_id).await?;
+    if transcript.can_download != Some(false)
+        && let Some(url) = transcript.download_url
+    {
+        return Ok(RecordingFile {
+            file_type: Some("TRANSCRIPT".into()),
+            recording_type: Some("audio_transcript".into()),
+            recording_start: transcript.transcript_created_time,
+            download_url: Some(url),
+            ..Default::default()
+        });
+    }
+    Err(match transcript.download_restriction_reason.as_deref() {
+        Some("NOT_READY") => {
+            ApiError::NotReady("Zoom is still processing the transcript. Try again later.".into())
+        }
+        Some("DELETED_OR_TRASHED") => {
+            ApiError::NotFound("The transcript was deleted or moved to the trash.".into())
+        }
+        Some("NO_TRANSCRIPT_DATA") => {
+            ApiError::NotFound("Zoom has no transcript for this meeting.".into())
+        }
+        _ => ApiError::NotFound(
+            "Zoom does not offer the transcript of this meeting for download.".into(),
+        ),
+    })
+}
+
 pub async fn transcript(
     client: &mut ZoomClient,
     out: &OutputConfig,
     meeting_id: &str,
     out_dir: &str,
 ) -> Result<(), ApiError> {
-    let recording = client.get_recording(meeting_id).await?;
-    let files = recording.recording_files.unwrap_or_default();
-
-    let transcript_files: Vec<_> = files
-        .iter()
-        .filter(|f| matches!(f.file_type.as_deref(), Some("TRANSCRIPT") | Some("CHAT")))
-        .collect();
+    let mut transcript_files = match client.get_recording(meeting_id).await {
+        Ok(recording) => recording.recording_files.unwrap_or_default(),
+        Err(ApiError::NotFound(_)) => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    transcript_files.retain(|f| matches!(f.file_type.as_deref(), Some("TRANSCRIPT" | "CHAT")));
 
     if transcript_files.is_empty() {
-        out.print_message("No transcript files found for this meeting.");
-        return Ok(());
+        transcript_files.push(unrecorded_transcript(client, meeting_id).await?);
     }
 
     let dir = std::path::Path::new(out_dir);
@@ -373,7 +404,7 @@ pub async fn transcript(
     let mut paths: Vec<String> = Vec::new();
     let mut taken = HashSet::new();
 
-    for file in by_start(transcript_files) {
+    for file in by_start(&transcript_files) {
         let download_url = match &file.download_url {
             Some(u) => u,
             None => continue,
@@ -457,7 +488,7 @@ pub async fn control(
 mod tests {
     use super::*;
     use crate::api::ZoomClient;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn test_out() -> OutputConfig {
@@ -928,5 +959,184 @@ mod tests {
         .unwrap();
 
         assert_eq!(extensions(tmp.path()), ["vtt", "txt"]);
+    }
+
+    /// Serve a meeting whose latest occurrence is `uuid`: its recording as given,
+    /// and `transcript` as what Zoom keeps with the meeting itself. The file at
+    /// `/download/kept` names the occurrence.
+    async fn serve_meeting(
+        server: &MockServer,
+        (meeting_id, uuid): (&str, &str),
+        recording: ResponseTemplate,
+        transcript: serde_json::Value,
+    ) -> ZoomClient {
+        let instances = serde_json::json!({
+            "meetings": [{"uuid": uuid, "start_time": "2026-04-01T10:00:00Z"}]
+        });
+        for (endpoint, response) in [
+            (format!("meetings/{meeting_id}/recordings"), recording),
+            (
+                format!("past_meetings/{meeting_id}/instances"),
+                ResponseTemplate::new(200).set_body_json(instances),
+            ),
+            (
+                format!("meetings/{uuid}/transcript"),
+                ResponseTemplate::new(200).set_body_json(transcript),
+            ),
+        ] {
+            Mock::given(method("GET"))
+                .and(path(format!("/v2/{endpoint}")))
+                .respond_with(response)
+                .mount(server)
+                .await;
+        }
+        Mock::given(method("GET"))
+            .and(path("/download/kept"))
+            .and(header("authorization", "Bearer tok"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(format!("WEBVTT {uuid}")))
+            .mount(server)
+            .await;
+        ZoomClient::new_for_test(format!("{}/v2", server.uri()), server.uri(), "tok".into())
+    }
+
+    fn no_recording() -> ResponseTemplate {
+        ResponseTemplate::new(404).set_body_json(serde_json::json!({
+            "code": 3301,
+            "message": "There is no recording for this meeting."
+        }))
+    }
+
+    fn recording_of(file_type: &str, url: &str) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "id": 555,
+            "topic": "Sync",
+            "start_time": "2026-04-01T10:00:00Z",
+            "recording_files": [{"file_type": file_type, "download_url": url}]
+        }))
+    }
+
+    fn kept_transcript(server: &MockServer, created: &str) -> serde_json::Value {
+        serde_json::json!({
+            "can_download": true,
+            "download_url": format!("{}/download/kept", server.uri()),
+            "transcript_created_time": created
+        })
+    }
+
+    #[tokio::test]
+    async fn transcript_falls_back_to_the_one_kept_with_the_meeting() {
+        for recording in [
+            no_recording(),
+            recording_of("MP4", "http://192.0.2.1/video"),
+        ] {
+            let server = MockServer::start().await;
+            let tmp = tempfile::tempdir().unwrap();
+            let kept = kept_transcript(&server, "2026-04-01T11:00:00Z");
+            let mut client = serve_meeting(&server, ("abc==", "abc=="), recording, kept).await;
+
+            let dir = tmp.path().to_str().unwrap();
+            transcript(&mut client, &test_out(), "abc==", dir)
+                .await
+                .unwrap();
+            assert_eq!(
+                saved(tmp.path()),
+                files(&[("abc___audio_transcript.vtt", "WEBVTT abc==")])
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn transcript_of_a_later_occurrence_does_not_replace_the_earlier_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_str().unwrap();
+        for (uuid, created) in [
+            ("week1==", "2026-04-01T11:00:00Z"),
+            ("week2==", "2026-04-08T11:00:00Z"),
+        ] {
+            let server = MockServer::start().await;
+            let kept = kept_transcript(&server, created);
+            let mut client = serve_meeting(&server, ("555", uuid), no_recording(), kept).await;
+            transcript(&mut client, &test_out(), "555", dir)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            saved(tmp.path()),
+            files(&[
+                ("555_audio_transcript.vtt", "WEBVTT week1=="),
+                (
+                    "555_audio_transcript_2026-04-08_11-00-00z.vtt",
+                    "WEBVTT week2=="
+                ),
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn transcript_of_a_recording_with_only_chat_is_the_chat() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let recording = recording_of("CHAT", &format!("{}/download/kept", server.uri()));
+        let kept = kept_transcript(&server, "2026-04-01T11:00:00Z");
+        let mut client = serve_meeting(&server, ("abc==", "abc=="), recording, kept).await;
+
+        let dir = tmp.path().to_str().unwrap();
+        transcript(&mut client, &test_out(), "abc==", dir)
+            .await
+            .unwrap();
+        assert_eq!(
+            saved(tmp.path()),
+            files(&[("abc___chat.txt", "WEBVTT abc==")])
+        );
+    }
+
+    #[tokio::test]
+    async fn transcript_that_cannot_be_downloaded_says_why() {
+        for (reason, kind, expected) in [
+            ("NOT_READY", "not_ready", "still processing"),
+            ("DELETED_OR_TRASHED", "not_found", "deleted"),
+            ("NO_TRANSCRIPT_DATA", "not_found", "no transcript"),
+            ("UNSUPPORTED", "not_found", "does not offer"),
+        ] {
+            for with_url in [false, true] {
+                let server = MockServer::start().await;
+                let tmp = tempfile::tempdir().unwrap();
+                let url = with_url.then(|| format!("{}/download/kept", server.uri()));
+                let refused = serde_json::json!({
+                    "can_download": false,
+                    "download_url": url,
+                    "download_restriction_reason": reason
+                });
+                let mut client =
+                    serve_meeting(&server, ("abc==", "abc=="), no_recording(), refused).await;
+
+                let dir = tmp.path().to_str().unwrap();
+                let err = transcript(&mut client, &test_out(), "abc==", dir)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.kind(), kind, "{reason}");
+                assert!(err.to_string().contains(expected), "{reason}: {err}");
+                assert!(saved(tmp.path()).is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn transcript_does_not_hide_a_failed_recording_lookup() {
+        let server = MockServer::start().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let failed = ResponseTemplate::new(400).set_body_json(serde_json::json!({
+            "code": 4711,
+            "message": "Invalid access token, does not contain scopes:[x]."
+        }));
+        let kept = kept_transcript(&server, "2026-04-01T11:00:00Z");
+        let mut client = serve_meeting(&server, ("abc==", "abc=="), failed, kept).await;
+
+        let dir = tmp.path().to_str().unwrap();
+        let err = transcript(&mut client, &test_out(), "abc==", dir)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ApiError::Api { status: 400, .. }), "{err:?}");
+        assert!(saved(tmp.path()).is_empty());
     }
 }

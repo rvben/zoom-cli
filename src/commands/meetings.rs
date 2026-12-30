@@ -299,6 +299,38 @@ pub async fn invite(
     Ok(())
 }
 
+pub async fn summary(
+    client: &mut ZoomClient,
+    out: &OutputConfig,
+    meeting_id: &str,
+) -> Result<(), ApiError> {
+    let summary = client.get_meeting_summary(meeting_id).await?;
+    let content = summary
+        .summary_content
+        .as_deref()
+        .filter(|content| !content.trim().is_empty())
+        .ok_or_else(|| {
+            ApiError::NotFound(format!("The summary of meeting {meeting_id} has no text."))
+        })?;
+
+    if out.json {
+        out.print_data(&serde_json::to_string_pretty(&summary).expect("serialize"));
+    } else {
+        // A numeric ID selects the latest occurrence, so say which one this is.
+        out.print_message(&format!(
+            "{}, {}",
+            summary.meeting_topic.as_deref().unwrap_or("-"),
+            summary
+                .meeting_start_time
+                .as_deref()
+                .map(output::format_timestamp)
+                .unwrap_or_else(|| "-".into()),
+        ));
+        out.print_data(content);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -514,5 +546,73 @@ mod tests {
         participants(&mut client, &test_out(), "abc123")
             .await
             .unwrap();
+    }
+
+    async fn serve_summary(server: &MockServer, body: serde_json::Value) -> ZoomClient {
+        Mock::given(method("GET"))
+            .and(path("/v2/meetings/abc==/meeting_summary"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(body))
+            .mount(server)
+            .await;
+        ZoomClient::new_for_test(format!("{}/v2", server.uri()), server.uri(), "tok".into())
+    }
+
+    #[tokio::test]
+    async fn summary_prints_only_the_markdown_as_text() {
+        let server = MockServer::start().await;
+        let content = "## Key takeaways\n- Ship it.";
+        let mut client = serve_summary(
+            &server,
+            serde_json::json!({
+                "meeting_topic": "Sync",
+                "meeting_start_time": "2026-04-01T10:00:00Z",
+                "summary_content": content
+            }),
+        )
+        .await;
+
+        let (out, printed) = OutputConfig::capturing();
+        summary(&mut client, &out, "abc==").await.unwrap();
+        assert_eq!(*printed.lock().unwrap(), [content]);
+    }
+
+    #[tokio::test]
+    async fn summary_json_has_every_described_field() {
+        let server = MockServer::start().await;
+        let body = serde_json::json!({
+            "meeting_id": 97763643886u64,
+            "meeting_uuid": "abc==",
+            "meeting_topic": "Sync",
+            "meeting_host_email": "host@example.com",
+            "meeting_start_time": "2026-04-01T10:00:00Z",
+            "meeting_end_time": "2026-04-01T10:45:00Z",
+            "summary_title": "Meeting summary for Sync",
+            "summary_content": "## Key takeaways",
+            "summary_created_time": "2026-04-01T10:50:00Z",
+            "summary_last_modified_time": "2026-04-01T10:55:00Z",
+            "summary_doc_url": "https://docs.example.com/doc/1"
+        });
+        let mut client = serve_summary(&server, body.clone()).await;
+
+        let (out, printed) = OutputConfig::capturing_json();
+        summary(&mut client, &out, "abc==").await.unwrap();
+        let printed: serde_json::Value =
+            serde_json::from_str(&printed.lock().unwrap().join("")).unwrap();
+        assert_eq!(printed, body);
+    }
+
+    #[tokio::test]
+    async fn summary_without_text_is_not_found() {
+        for body in [
+            serde_json::json!({"meeting_topic": "Sync"}),
+            serde_json::json!({"meeting_topic": "Sync", "summary_content": " \n"}),
+        ] {
+            let server = MockServer::start().await;
+            let mut client = serve_summary(&server, body).await;
+            let (out, printed) = OutputConfig::capturing_json();
+            let err = summary(&mut client, &out, "abc==").await.unwrap_err();
+            assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+            assert!(printed.lock().unwrap().is_empty());
+        }
     }
 }

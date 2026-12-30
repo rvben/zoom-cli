@@ -153,7 +153,7 @@ pub struct CloudRecording {
     pub recording_files: Option<Vec<RecordingFile>>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct RecordingFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
@@ -211,6 +211,61 @@ pub struct MeetingStatusRequest {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct MeetingInvitation {
     pub invitation: String,
+}
+
+// ── Past occurrences ──────────────────────────────────────────────────────────
+
+/// One ended occurrence of a meeting.
+#[derive(Debug, Clone, Deserialize)]
+pub struct PastInstance {
+    pub uuid: String,
+    pub start_time: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct PastInstanceList {
+    pub meetings: Vec<PastInstance>,
+}
+
+// ── Meeting summary ───────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct MeetingSummary {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_id: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_uuid: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_topic: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_host_email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_start_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting_end_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_title: Option<String>,
+    /// The whole summary, as Markdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_created_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_last_modified_time: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_doc_url: Option<String>,
+}
+
+// ── Meeting transcript ────────────────────────────────────────────────────────
+
+/// Where to download the transcript Zoom keeps with a meeting, as opposed to
+/// the one in its cloud recording, or why that is not possible.
+#[derive(Debug, Clone, Deserialize)]
+pub struct MeetingTranscript {
+    pub can_download: Option<bool>,
+    pub download_url: Option<String>,
+    pub download_restriction_reason: Option<String>,
+    pub transcript_created_time: Option<String>,
 }
 
 // ── Participants ──────────────────────────────────────────────────────────────

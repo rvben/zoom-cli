@@ -192,6 +192,11 @@ enum MeetingsCommand {
     },
     /// Get meeting invitation text
     Invite { id: u64 },
+    /// Get the AI Companion summary of a past meeting, as Markdown
+    Summary {
+        /// Meeting ID (latest occurrence) or UUID
+        meeting_id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -254,7 +259,7 @@ enum RecordingsCommand {
         /// Numeric meeting ID of the live meeting
         meeting_id: u64,
     },
-    /// Download transcript files (VTT/chat) for a meeting
+    /// Download transcript files (VTT/chat) for a meeting, recorded or not
     Transcript {
         /// Meeting ID or UUID
         meeting_id: String,
@@ -500,6 +505,9 @@ async fn main() {
             }
             MeetingsCommand::Invite { id } => {
                 commands::meetings::invite(&mut client, &out, id).await
+            }
+            MeetingsCommand::Summary { meeting_id } => {
+                commands::meetings::summary(&mut client, &out, &meeting_id).await
             }
         },
         Command::Recordings(cmd) => match cmd {

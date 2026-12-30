@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
+## [Unreleased]
+
+### Added
+
+- `meetings summary` prints the AI Companion summary of a past meeting
+- `recordings transcript` downloads the transcript Zoom keeps with a meeting when no cloud recording has one
+
+### Changed
+
+- `recordings transcript` reports a meeting without a transcript as not found (exit code 3) instead of succeeding without output
+- `recordings transcript` reports a transcript that Zoom is still processing as the new retryable error kind `not_ready` (exit code 1)
+
 ## [0.2.10](https://github.com/rvben/zoom-cli/compare/v0.2.9...v0.2.10) - 2026-12-24
 
 ### Added

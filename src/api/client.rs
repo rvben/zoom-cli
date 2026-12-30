@@ -432,6 +432,50 @@ impl ZoomClient {
         .await
     }
 
+    // ── Summaries and transcripts ────────────────────────────────────────────
+
+    /// The UUID of the occurrence that `meeting_id` refers to.
+    ///
+    /// Zoom finds a summary or transcript only by the UUID of the occurrence it
+    /// belongs to. A numeric ID is shared by every occurrence of a recurring
+    /// meeting; it stands for the latest one that has ended.
+    async fn occurrence_uuid(&mut self, meeting_id: &str) -> Result<String, ApiError> {
+        if !meeting_id.bytes().all(|b| b.is_ascii_digit()) {
+            return Ok(meeting_id.to_owned());
+        }
+        let past: PastInstanceList = self
+            .get(&format!("/past_meetings/{meeting_id}/instances"))
+            .await?;
+        past.meetings
+            .into_iter()
+            .max_by(|a, b| a.start_time.cmp(&b.start_time))
+            .map(|occurrence| occurrence.uuid)
+            .ok_or_else(|| {
+                ApiError::NotFound(format!("Meeting {meeting_id} has no past occurrences."))
+            })
+    }
+
+    pub async fn get_meeting_summary(
+        &mut self,
+        meeting_id: &str,
+    ) -> Result<MeetingSummary, ApiError> {
+        let uuid = self.occurrence_uuid(meeting_id).await?;
+        let encoded_id = encode_meeting_id(&uuid);
+        self.get(&format!("/meetings/{encoded_id}/meeting_summary"))
+            .await
+    }
+
+    pub async fn get_meeting_transcript(
+        &mut self,
+        meeting_id: &str,
+    ) -> Result<MeetingTranscript, ApiError> {
+        let uuid = self.occurrence_uuid(meeting_id).await?;
+        // This endpoint wants every slash double-encoded, a single one included.
+        let encoded_id = double_encode_slashes(&uuid);
+        self.get(&format!("/meetings/{encoded_id}/transcript"))
+            .await
+    }
+
     // ── Recordings ───────────────────────────────────────────────────────────
 
     pub async fn list_recordings(
@@ -608,10 +652,14 @@ impl ZoomClient {
 /// one decode pass the API handler sees `%2F` and correctly treats it as data.
 fn encode_meeting_id(id: &str) -> String {
     if id.starts_with('/') || id.contains("//") {
-        id.replace('/', "%252F")
+        double_encode_slashes(id)
     } else {
         id.replace('/', "%2F")
     }
+}
+
+fn double_encode_slashes(id: &str) -> String {
+    id.replace('/', "%252F")
 }
 
 /// Parse the `Retry-After` header as a delay duration.
@@ -1248,5 +1296,83 @@ mod tests {
         let mut client = mock_client(&server).await;
         let err = client.get_webinar(99999999).await.unwrap_err();
         assert!(matches!(err, ApiError::NotFound(_)));
+    }
+
+    /// Serve the past occurrences of meeting 555, of which `a==` is the latest.
+    async fn mount_occurrences(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/v2/past_meetings/555/instances"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "meetings": [
+                    {"uuid": "c==", "start_time": "2026-04-01T10:00:00Z"},
+                    {"uuid": "a==", "start_time": "2026-04-15T10:00:00Z"},
+                    {"uuid": "b==", "start_time": "2026-04-08T10:00:00Z"}
+                ]
+            })))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn summary_of_a_meeting_id_is_that_of_the_latest_occurrence() {
+        let server = MockServer::start().await;
+        mount_occurrences(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/v2/meetings/a==/meeting_summary"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"summary_content": "latest"})),
+            )
+            .mount(&server)
+            .await;
+
+        let mut client = mock_client(&server).await;
+        let summary = client.get_meeting_summary("555").await.unwrap();
+        assert_eq!(summary.summary_content.as_deref(), Some("latest"));
+    }
+
+    #[tokio::test]
+    async fn summary_of_a_uuid_is_requested_directly() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/meetings/%252F1a%252Fb==/meeting_summary"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+
+        let mut client = mock_client(&server).await;
+        client.get_meeting_summary("/1a/b==").await.unwrap();
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn summary_of_a_meeting_that_never_took_place_is_not_found() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/past_meetings/555/instances"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"meetings": []})),
+            )
+            .mount(&server)
+            .await;
+
+        let mut client = mock_client(&server).await;
+        let err = client.get_meeting_summary("555").await.unwrap_err();
+        assert!(matches!(err, ApiError::NotFound(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn transcript_double_encodes_every_slash() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/v2/meetings/abc%252Fd%252Fef==/transcript"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"can_download": true})),
+            )
+            .mount(&server)
+            .await;
+
+        let mut client = mock_client(&server).await;
+        client.get_meeting_transcript("abc/d/ef==").await.unwrap();
     }
 }
