@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [0.2.11](https://github.com/rvben/zoom-cli/compare/v0.2.10...v0.2.11) - 2026-12-30
+
 ### Added
 
 - `meetings summary` prints the AI Companion summary of a past meeting
