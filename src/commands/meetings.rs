@@ -214,7 +214,7 @@ pub async fn delete(
 ) -> Result<(), ApiError> {
     if !yes {
         return Err(ApiError::ConfirmationRequired(
-            "Deleting a meeting is irreversible. Pass --yes to confirm.".into(),
+            "Deleting a meeting is irreversible.".into(),
         ));
     }
     client.delete_meeting(meeting_id).await?;

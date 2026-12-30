@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Argument errors say what is wrong: which argument or subcommand is missing, which values are accepted, and the suggestion for a mistyped name
+- Text output, the default in a terminal, reports errors as plain text instead of JSON; JSON output keeps the error object
+
 ## [0.2.12](https://github.com/rvben/zoom-cli/compare/v0.2.11...v0.2.12) - 2026-12-30
 
 ### Fixed

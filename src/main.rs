@@ -1,3 +1,6 @@
+use std::ffi::OsString;
+
+use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, Subcommand};
 
 use zoom_cli::config::Config;
@@ -348,39 +351,13 @@ enum ReportsCommand {
 
 #[tokio::main]
 async fn main() {
-    let cli = match Cli::try_parse() {
+    let args: Vec<_> = std::env::args_os().collect();
+    let cli = match Cli::try_parse_from(&args) {
         Ok(c) => c,
-        Err(e) => {
-            // DisplayHelp and DisplayVersion are not errors — let clap handle them normally.
-            if matches!(
-                e.kind(),
-                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
-            ) {
-                e.exit();
-            }
-            // For all real parse errors, emit a structured error envelope on stderr
-            // so the last non-empty line satisfies the CLI spec contract.
-            let envelope = serde_json::json!({
-                "error": {
-                    "kind": "invalid_input",
-                    "message": e.to_string().lines().next().unwrap_or("Parse error").trim().to_string(),
-                    "retryable": false
-                }
-            });
-            eprintln!("{}", envelope);
-            // clap exits with code 2 for usage errors; preserve that.
-            std::process::exit(2);
-        }
+        Err(e) => exit_with_parse_error(e, &args),
     };
-    let format = if cli.json {
-        OutputFormat::Json
-    } else {
-        match cli.output.as_str() {
-            "json" => OutputFormat::Json,
-            "text" => OutputFormat::Text,
-            _ => OutputFormat::Auto,
-        }
-    };
+
+    let format = OutputFormat::from_flags(&cli.output, cli.json);
     let out = OutputConfig::new(format, cli.quiet);
 
     // These commands do not require credentials.
@@ -395,25 +372,25 @@ async fn main() {
         }
         Command::Config(ConfigCommand::Delete { profile, force }) => {
             if let Err(e) = commands::config::delete(profile, *force, &out) {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
         Command::Auth(AuthCommand::Login) | Command::Init => {
             if let Err(e) = commands::auth::login(cli.profile.clone()).await {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
         Command::Auth(AuthCommand::Status { offline }) => {
             if let Err(e) = commands::auth::status(cli.profile.clone(), *offline, &out).await {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
         Command::Auth(AuthCommand::Logout) => {
             if let Err(e) = commands::auth::logout(cli.profile.as_deref(), &out) {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
@@ -423,19 +400,19 @@ async fn main() {
         }
         Command::Profile(ProfileCommand::Use { name }) => {
             if let Err(e) = commands::config::use_profile(name, &out) {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
         Command::Profile(ProfileCommand::Remove { name, yes }) => {
             if let Err(e) = commands::config::remove_profile(name, *yes, &out) {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
         Command::Doctor { offline } => {
             if let Err(e) = commands::doctor::run(cli.profile.clone(), *offline, &out).await {
-                exit_with_error(&e);
+                exit_with_error(&e, &out);
             }
             return;
         }
@@ -453,7 +430,7 @@ async fn main() {
     let cfg = match Config::load(cli.profile) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!("{}", e.to_structured_json());
+            out.print_error(&e);
             std::process::exit(exit_codes::CONFIG_ERROR);
         }
     };
@@ -650,12 +627,54 @@ async fn main() {
     };
 
     if let Err(e) = result {
-        eprintln!("{}", e.to_structured_json());
+        out.print_error(&e);
         std::process::exit(exit_codes::for_error(&e));
     }
 }
 
-fn exit_with_error(error: &api::ApiError) -> ! {
-    eprintln!("{}", error.to_structured_json());
+fn exit_with_error(error: &api::ApiError, out: &OutputConfig) -> ! {
+    out.print_error(error);
     std::process::exit(exit_codes::for_error(error));
+}
+
+/// Report arguments that do not parse, then exit.
+///
+/// Help, version and text mode keep clap's own output. JSON mode puts clap's
+/// complete diagnostic in the error envelope, on the last line of stderr.
+fn exit_with_parse_error(error: clap::Error, args: &[OsString]) -> ! {
+    let raw: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let env = std::env::var("ZOOM_OUTPUT").ok();
+    if !error.use_stderr() || !OutputFormat::from_raw_args(&raw, env.as_deref()).is_json() {
+        error.exit();
+    }
+    let rendered = match error.kind() {
+        ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => missing_subcommand(args),
+        _ => error.to_string(),
+    };
+    let message = rendered.trim();
+    let envelope = serde_json::json!({"error": {
+        "kind": "invalid_input",
+        "message": message.strip_prefix("error: ").unwrap_or(message),
+        "retryable": false
+    }});
+    eprintln!("{envelope}");
+    std::process::exit(error.exit_code());
+}
+
+/// Clap's diagnostic for a missing subcommand, which names the available ones.
+///
+/// The parser answers these arguments with the help text, which does not say
+/// what is wrong.
+fn missing_subcommand(args: &[OsString]) -> String {
+    Cli::command()
+        .arg_required_else_help(false)
+        .mut_subcommands(|command| command.arg_required_else_help(false))
+        .try_get_matches_from(args)
+        .map_or_else(
+            |error| error.to_string(),
+            |_| String::from("a subcommand is required"),
+        )
 }

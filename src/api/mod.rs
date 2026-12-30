@@ -44,7 +44,7 @@ impl fmt::Display for ApiError {
             ApiError::NotReady(msg) => write!(f, "{msg}"),
             ApiError::RateLimit => write!(
                 f,
-                "Rate limited by Zoom (429). Please wait and try again.\nNote: meeting creation is capped at 100 requests/day per user."
+                "Rate limited by Zoom (429).\nNote: meeting creation is capped at 100 requests/day per user."
             ),
             ApiError::Api { status, message } => write!(f, "API error {status}: {message}"),
             ApiError::Http(e) => write!(f, "HTTP error: {e}"),
@@ -78,8 +78,9 @@ impl ApiError {
         }
     }
 
-    pub fn to_structured_json(&self) -> String {
-        let hint: Option<&str> = match self {
+    /// What the user can do about the error, when there is general advice.
+    pub fn hint(&self) -> Option<&'static str> {
+        match self {
             ApiError::Auth(_) => Some("Run 'zoom init' to set up credentials."),
             ApiError::RateLimit => Some("Wait and retry."),
             ApiError::NotFound(_) => Some("Check the ID and try again."),
@@ -88,7 +89,10 @@ impl ApiError {
                 Some("The resource already exists or is in a conflicting state.")
             }
             _ => None,
-        };
+        }
+    }
+
+    pub fn to_structured_json(&self) -> String {
         let retryable = matches!(
             self,
             ApiError::RateLimit | ApiError::Http(_) | ApiError::NotReady(_)
@@ -99,7 +103,7 @@ impl ApiError {
             "message": message,
             "retryable": retryable
         });
-        if let Some(h) = hint {
+        if let Some(h) = self.hint() {
             error_obj["hint"] = serde_json::Value::String(h.to_string());
         }
         serde_json::json!({"error": error_obj}).to_string()

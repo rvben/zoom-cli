@@ -454,7 +454,7 @@ pub async fn delete(
 ) -> Result<(), ApiError> {
     if !yes {
         return Err(ApiError::ConfirmationRequired(
-            "Deleting recordings is irreversible. Pass --yes to confirm.".into(),
+            "Deleting recordings is irreversible.".into(),
         ));
     }
     client.delete_recording(meeting_id, trash).await?;

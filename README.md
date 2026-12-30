@@ -266,6 +266,11 @@ zoom completions fish > ~/.config/fish/completions/zoom.fish
 
 JSON output is automatic when stdout is not a TTY, or forced with `--json`. Data goes to stdout, messages to stderr.
 
+Errors go to stderr in the same format. With JSON output, the last line of stderr is
+an `error` object with a `kind`, a `message`, `retryable` and sometimes a `hint`. Text
+output, the default in a terminal, prints the message as plain text. The exit code is the
+same either way.
+
 ```bash
 zoom meetings list --json | jq '.[].topic'
 ```
